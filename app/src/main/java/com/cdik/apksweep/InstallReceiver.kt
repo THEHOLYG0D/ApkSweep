@@ -25,20 +25,30 @@ class InstallReceiver : BroadcastReceiver() {
                 val store = SettingsStore(appContext)
                 val deleted = ApkCleaner.cleanForPackage(appContext, packageName, store)
                 if (deleted.isNotEmpty() && store.showToastOnDelete) {
-                    val mainHandler = Handler(Looper.getMainLooper())
                     for (item in deleted) {
-                        mainHandler.post {
-                            Toast.makeText(
-                                appContext,
-                                "${item.fileName}\nDeleted from ${item.parentPath}",
-                                Toast.LENGTH_LONG
-                            ).show()
+                        val msg = "${item.fileName}\nDeleted from ${item.parentPath}"
+                        val shownViaRoot = showToastViaRoot(msg)
+                        if (!shownViaRoot) {
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 }
             } finally {
                 pendingResult.finish()
             }
+        }
+    }
+
+    private fun showToastViaRoot(msg: String): Boolean {
+        return try {
+            val escaped = msg.replace("\\", "\\\\").replace("\"", "\\\"")
+            val cmd = "am start -n com.cdik.apksweep/.ToastActivity --es msg \"$escaped\""
+            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            process.waitFor() == 0
+        } catch (_: Exception) {
+            false
         }
     }
 }
