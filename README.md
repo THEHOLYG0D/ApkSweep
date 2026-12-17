@@ -49,7 +49,7 @@ Existing cleanup tools either:
   <table>
     <tr>
       <td align="center"><strong>Main Dashboard</strong></td>
-      <td align="center"><strong>Scan Checklist</strong></td>
+      <td align="center"><strong>Reset Stats</strong></td>
     </tr>
     <tr>
       <td><img src="docs/screenshots/main_screen.png" width="260" alt="Main Dashboard" /></td>
@@ -57,7 +57,7 @@ Existing cleanup tools either:
     </tr>
     <tr>
       <td align="center"><strong>LSPosed Scope</strong></td>
-      <td align="center"><strong>Cleanup History</strong></td>
+      <td align="center"><strong>Scan Checklist</strong></td>
     </tr>
     <tr>
       <td><img src="docs/screenshots/lsposed_scope.png" width="260" alt="LSPosed Scope" /></td>
