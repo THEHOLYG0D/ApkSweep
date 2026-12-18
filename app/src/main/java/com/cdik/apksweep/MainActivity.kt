@@ -687,6 +687,12 @@ private fun ScanResultsDialog(
     var selectedPaths by remember(candidates) {
         mutableStateOf(candidates.map { it.filePath }.toSet())
     }
+    val grouped = remember(candidates) {
+        candidates.groupBy { it.watchedFolder }
+    }
+    var expandedFolders by remember(candidates) {
+        mutableStateOf(grouped.keys.toSet())
+    }
     val allSelected = selectedPaths.size == candidates.size
 
     AlertDialog(
@@ -716,42 +722,107 @@ private fun ScanResultsDialog(
                     }
                 }
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(candidates, key = { it.filePath }) { item ->
-                        val checked = selectedPaths.contains(item.filePath)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { isChecked ->
-                                    selectedPaths = if (isChecked) {
-                                        selectedPaths + item.filePath
-                                    } else {
-                                        selectedPaths - item.filePath
+                    grouped.forEach { (folderPath, itemsInFolder) ->
+                        val folderName = folderPath.trimEnd('/').substringAfterLast('/')
+                        val isExpanded = expandedFolders.contains(folderPath)
+                        val folderPaths = itemsInFolder.map { it.filePath }.toSet()
+                        val allInFolderSelected = folderPaths.all { selectedPaths.contains(it) }
+
+                        item(key = "hdr_$folderPath") {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            expandedFolders = if (isExpanded) {
+                                                expandedFolders - folderPath
+                                            } else {
+                                                expandedFolders + folderPath
+                                            }
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isExpanded) {
+                                                Icons.Rounded.ExpandMore
+                                            } else {
+                                                Icons.Rounded.ChevronRight
+                                            },
+                                            contentDescription = "Toggle folder"
+                                        )
+                                    }
+                                    Text(
+                                        text = "$folderName (${itemsInFolder.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(rememberScrollState())
+                                    )
+                                    Checkbox(
+                                        checked = allInFolderSelected,
+                                        onCheckedChange = { checked ->
+                                            selectedPaths = if (checked) {
+                                                selectedPaths + folderPaths
+                                            } else {
+                                                selectedPaths - folderPaths
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isExpanded) {
+                            items(itemsInFolder, key = { it.filePath }) { item ->
+                                val checked = selectedPaths.contains(item.filePath)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isChecked ->
+                                            selectedPaths = if (isChecked) {
+                                                selectedPaths + item.filePath
+                                            } else {
+                                                selectedPaths - item.filePath
+                                            }
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.fileName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                                        )
+                                        Text(
+                                            text = "${Formatter.formatShortFileSize(context, item.bytes)} • ${item.parentPath}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                                        )
                                     }
                                 }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.fileName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                                )
-                                Text(
-                                    text = "${item.packageName} • ${Formatter.formatShortFileSize(context, item.bytes)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }

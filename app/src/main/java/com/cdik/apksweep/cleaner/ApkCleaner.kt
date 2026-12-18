@@ -19,6 +19,7 @@ data class ScanCandidate(
     val fileName: String,
     val filePath: String,
     val parentPath: String,
+    val watchedFolder: String,
     val bytes: Long
 )
 
@@ -37,7 +38,7 @@ object ApkCleaner {
         val installedApk = File(appInfo.sourceDir)
         if (!installedApk.exists()) return emptyList()
 
-        val installedHash = sha256(installedApk)
+        val installedHash = sha256Direct(installedApk)
         val installedVersion = getInstalledVersionCode(pm, packageName)
         val keepNewer = store.keepNewerApks
         val includeSubfolders = store.includeSubfolders
@@ -45,16 +46,14 @@ object ApkCleaner {
         val deleted = mutableListOf<DeletedApk>()
         for (folderPath in store.getWatchedFolders()) {
             val dir = File(folderPath)
-            if (!dir.exists() || !dir.isDirectory) continue
-
-            for (apkFile in collectApkFiles(dir, includeSubfolders, maxDepth = 2)) {
-                val isExactHash = apkFile.length() == installedApk.length() && sha256(apkFile) == installedHash
+            for (apkFile in collectApkFiles(dir, includeSubfolders, maxDepth = 4)) {
+                val isExactHash = apkSize(apkFile) == installedApk.length() && sha256(context, apkFile) == installedHash
                 val isArchiveMatch = if (!isExactHash) {
-                    matchesArchive(pm, apkFile, packageName, installedVersion, keepNewer)
+                    matchesArchive(context, pm, apkFile, packageName, installedVersion, keepNewer)
                 } else false
 
                 if (isExactHash || isArchiveMatch) {
-                    val size = apkFile.length()
+                    val size = apkSize(apkFile)
                     val parent = apkFile.parent ?: folderPath
                     if (deleteFile(apkFile)) {
                         store.recordCleanup(packageName, apkFile.name, size)
@@ -74,10 +73,8 @@ object ApkCleaner {
 
         for (folderPath in store.getWatchedFolders()) {
             val dir = File(folderPath)
-            if (!dir.exists() || !dir.isDirectory) continue
-
-            for (apkFile in collectApkFiles(dir, includeSubfolders, maxDepth = 2)) {
-                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, 0) ?: continue
+            for (apkFile in collectApkFiles(dir, includeSubfolders, maxDepth = 4)) {
+                val archiveInfo = getArchiveInfo(context, pm, apkFile) ?: continue
                 val pkg = archiveInfo.packageName ?: continue
                 val installedVersion = try {
                     getInstalledVersionCode(pm, pkg)
@@ -96,13 +93,16 @@ object ApkCleaner {
                     installedVersion == archiveVersion
                 }
                 if (shouldDelete) {
+                    val size = apkSize(apkFile)
+                    val parent = apkFile.parent ?: folderPath
                     candidates.add(
                         ScanCandidate(
                             packageName = pkg,
                             fileName = apkFile.name,
                             filePath = apkFile.absolutePath,
-                            parentPath = apkFile.parent ?: folderPath,
-                            bytes = apkFile.length()
+                            parentPath = parent,
+                            watchedFolder = folderPath,
+                            bytes = size
                         )
                     )
                 }
@@ -131,10 +131,8 @@ object ApkCleaner {
 
         for (folderPath in store.getWatchedFolders()) {
             val dir = File(folderPath)
-            if (!dir.exists() || !dir.isDirectory) continue
-
-            for (apkFile in collectApkFiles(dir, includeSubfolders, maxDepth = 2)) {
-                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, 0) ?: continue
+            for (apkFile in collectApkFiles(dir, includeSubfolders, maxDepth = 4)) {
+                val archiveInfo = getArchiveInfo(context, pm, apkFile) ?: continue
                 val pkg = archiveInfo.packageName ?: continue
                 val installedVersion = try {
                     getInstalledVersionCode(pm, pkg)
@@ -167,18 +165,71 @@ object ApkCleaner {
 
     private fun collectApkFiles(dir: File, includeSubfolders: Boolean, maxDepth: Int): List<File> {
         val result = mutableListOf<File>()
-        fun walk(current: File, depth: Int) {
-            val children = current.listFiles() ?: return
-            for (child in children) {
-                if (child.isFile && child.extension.equals("apk", ignoreCase = true)) {
-                    result.add(child)
-                } else if (includeSubfolders && child.isDirectory && depth < maxDepth) {
-                    walk(child, depth + 1)
+        if (dir.exists() && dir.isDirectory && dir.listFiles() != null) {
+            fun walk(current: File, depth: Int) {
+                val children = current.listFiles() ?: return
+                for (child in children) {
+                    if (child.isFile && child.extension.equals("apk", ignoreCase = true)) {
+                        result.add(child)
+                    } else if (includeSubfolders && child.isDirectory && depth < maxDepth) {
+                        walk(child, depth + 1)
+                    }
                 }
             }
+            walk(dir, 0)
+            if (result.isNotEmpty()) return result
         }
-        walk(dir, 0)
-        return result
+
+        // Fallback to root (needed for /Android/data and /Android/obb on Android 11+)
+        val depthArg = if (includeSubfolders) maxDepth + 1 else 1
+        val escaped = dir.absolutePath.replace("\"", "\\\"")
+        return try {
+            val process = Runtime.getRuntime().exec(
+                arrayOf("su", "-c", "find \"$escaped\" -maxdepth $depthArg -type f -iname '*.apk' 2>/dev/null")
+            )
+            val lines = process.inputStream.bufferedReader().readLines()
+            process.waitFor()
+            lines.filter { it.isNotBlank() }.map { File(it.trim()) }
+        } catch (_: Exception) {
+            result
+        }
+    }
+
+    private fun apkSize(file: File): Long {
+        val len = file.length()
+        if (len > 0L) return len
+        return try {
+            val escaped = file.absolutePath.replace("\"", "\\\"")
+            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "stat -c %s \"$escaped\" 2>/dev/null"))
+            val out = process.inputStream.bufferedReader().readLine()?.trim()
+            process.waitFor()
+            out?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun getArchiveInfo(
+        context: Context,
+        pm: PackageManager,
+        apkFile: File
+    ): android.content.pm.PackageInfo? {
+        if (apkFile.canRead()) {
+            return pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        }
+        val temp = File(context.cacheDir, "tmp_inspect_${System.nanoTime()}.apk")
+        return try {
+            val src = apkFile.absolutePath.replace("\"", "\\\"")
+            val dst = temp.absolutePath.replace("\"", "\\\"")
+            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "cp \"$src\" \"$dst\" && chmod 644 \"$dst\""))
+            if (process.waitFor() == 0 && temp.exists()) {
+                pm.getPackageArchiveInfo(temp.absolutePath, 0)
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            temp.delete()
+        }
     }
 
     private fun getInstalledVersionCode(pm: PackageManager, packageName: String): Long {
@@ -192,13 +243,14 @@ object ApkCleaner {
     }
 
     private fun matchesArchive(
+        context: Context,
         pm: PackageManager,
         apkFile: File,
         targetPkg: String,
         targetVersion: Long,
         keepNewer: Boolean
     ): Boolean {
-        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, 0) ?: return false
+        val archiveInfo = getArchiveInfo(context, pm, apkFile) ?: return false
         if (archiveInfo.packageName != targetPkg) return false
         val archiveVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             archiveInfo.longVersionCode
@@ -209,7 +261,20 @@ object ApkCleaner {
         return if (keepNewer) targetVersion >= archiveVersion else archiveVersion == targetVersion
     }
 
-    private fun sha256(file: File): String {
+    private fun sha256(context: Context, file: File): String {
+        if (file.canRead()) return sha256Direct(file)
+        return try {
+            val escaped = file.absolutePath.replace("\"", "\\\"")
+            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "sha256sum \"$escaped\" 2>/dev/null"))
+            val out = process.inputStream.bufferedReader().readLine()?.trim()
+            process.waitFor()
+            out?.substringBefore(' ')?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun sha256Direct(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(8192)
